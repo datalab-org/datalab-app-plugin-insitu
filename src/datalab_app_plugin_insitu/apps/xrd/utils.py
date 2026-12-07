@@ -308,22 +308,39 @@ def process_xrd_data(
     # Initialize a DataFrame to store all patterns
     all_patterns = pd.DataFrame(index=file_list, columns=two_theta)
 
+    # A grid shifted by a small fraction of a step (e.g. Mythen detector positions
+    # varying slightly between scans) is interpolated silently; grids with missing
+    # or extra points, or larger shifts, are interpolated with one warning.
+    step = float(np.median(np.diff(two_theta))) if len(two_theta) > 1 else 0.0
+    shift_tolerance = 0.25 * abs(step)
+    inconsistent = []
     for file in file_list:
         pattern = XRDBlock.load_pattern(file)
         if pattern is not None:
-            # Some files seem to be missing one or two two theta values - this will raise a warning when this happens but deal with the missing data in a reasonable fashion by interpolating and putting zeros for when the range is out of bounds
             intensity_values = pattern[0]["intensity"].values
             new_two_theta_values = pattern[0]["2θ (°)"].values
-            if set(new_two_theta_values) != set(two_theta):
-                warnings.warn(
-                    f"Inconsistent 2θ values found in file {file}; interpolated missing values."
-                )
-                interpolator = interp1d(
-                    new_two_theta_values, intensity_values, bounds_error=False, fill_value=0
-                )
-                all_patterns.loc[file, two_theta] = interpolator(two_theta)
-            else:
+            if len(new_two_theta_values) == len(two_theta) and np.array_equal(
+                new_two_theta_values, two_theta
+            ):
                 all_patterns.loc[file, two_theta] = intensity_values
+                continue
+            if not (
+                len(new_two_theta_values) == len(two_theta)
+                and np.max(np.abs(new_two_theta_values - two_theta)) <= shift_tolerance
+            ):
+                inconsistent.append(file.name)
+            # Interpolate onto the first pattern's grid, with zeros outside its range
+            interpolator = interp1d(
+                new_two_theta_values, intensity_values, bounds_error=False, fill_value=0
+            )
+            all_patterns.loc[file, two_theta] = interpolator(two_theta)
+
+    if inconsistent:
+        examples = ", ".join(inconsistent[:3]) + (", ..." if len(inconsistent) > 3 else "")
+        warnings.warn(
+            f"{len(inconsistent)} of {len(file_list)} patterns have a different 2θ grid to the "
+            f"first ({examples}); they were interpolated onto its grid."
+        )
 
     # Sort the dataframe based on the scan number extracted from each filename
     all_patterns.index = pd.Index(
