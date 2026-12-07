@@ -207,15 +207,23 @@ def prepare_xrd_plot_data(
     sample_granularity,
     index_df: pd.DataFrame,
     time_series_source="log",
-    waterfall_intensities=None,
-    waterfall_x_values=None,
+    line_intensities=None,
+    line_x_values=None,
 ) -> Dict[str, Any]:
     """Collect the data for `create_linked_insitu_plots`.
 
-    `waterfall_intensities` and `waterfall_x_values` optionally give the waterfall
-    finer patterns than `spectra_intensities` (one row per pattern, same order).
+    `line_intensities` and `line_x_values` optionally give the individual patterns
+    (line plot and waterfall) a finer x-axis than the heatmap's; one row per pattern,
+    in the same order as `spectra_intensities`.
 
     """
+    if line_intensities is not None and line_x_values is not None:
+        line_intensities = pd.DataFrame(
+            np.asarray(line_intensities), index=spectra_intensities.index
+        )
+        spectra_intensities = line_intensities
+    else:
+        line_x_values = heatmap_x_values
     intensity_matrix = intensity_matrix.values
     first_spectrum_intensities = spectra_intensities.values[0, :]
 
@@ -268,13 +276,9 @@ def prepare_xrd_plot_data(
         "heatmap x_values": heatmap_x_values,  # ppm_values
         "heatmap y_values": heatmap_y_values,  # times for echem, exp numbers for log
         "num_experiments": metadata["num_experiments"],
-        "spectra_intensities": spectra_intensities.values.tolist(),
-        "waterfall_intensities": (
-            None if waterfall_intensities is None else np.asarray(waterfall_intensities)
-        ),
-        "waterfall x_values": (
-            None if waterfall_x_values is None else np.asarray(waterfall_x_values)
-        ),
+        # The individual patterns, for the line plot and waterfall
+        "spectra_intensities": spectra_intensities.values,
+        "line x_values": np.asarray(line_x_values),
         "intensity_matrix": intensity_matrix,
         "y_range": y_range,
         "heatmap_y_range": heatmap_y_range,
@@ -418,16 +422,8 @@ def _create_heatmap_figure(
 
     # Add waterfall overlay of actual pattern lines at their true y-positions
     heatmap_y_values = plot_data["heatmap y_values"]
-    # Finer patterns for the waterfall if given, else the line plot's
-    spectra = plot_data.get("waterfall_intensities")
-    waterfall_x = plot_data.get("waterfall x_values")
-    if (
-        spectra is None
-        or waterfall_x is None
-        or len(spectra) != len(plot_data["spectra_intensities"])
-    ):
-        spectra = plot_data["spectra_intensities"]
-        waterfall_x = heatmap_x_values
+    spectra = plot_data["spectra_intensities"]  # the individual patterns
+    waterfall_x = plot_data.get("line x_values", heatmap_x_values)
     sample_granularity = plot_data.get("sample_granularity", 1) or 1
     n_patterns = len(spectra)
     enable_waterfall = plot_data.get("enable_waterfall", True)
@@ -548,22 +544,13 @@ def _create_top_line_figure(
     Returns:
         figure: Configured Bokeh line figure with data source
     """
-    heatmap_x_values = plot_data["heatmap x_values"]
-    first_spectrum_intensities = plot_data["first_spectrum_intensities"]
-
-    heatmap_x_value_list = (
-        heatmap_x_values.tolist() if isinstance(heatmap_x_values, np.ndarray) else heatmap_x_values
-    )
-    intensity_list = (
-        first_spectrum_intensities.tolist()
-        if isinstance(first_spectrum_intensities, np.ndarray)
-        else first_spectrum_intensities
-    )
+    line_x_values = plot_data.get("line x_values", plot_data["heatmap x_values"])
+    first_spectrum_intensities = np.asarray(plot_data["spectra_intensities"][0])
 
     line_source = ColumnDataSource(
         data={
-            "x": heatmap_x_value_list,
-            "intensity": intensity_list,
+            "x": np.asarray(line_x_values, dtype=np.float32),
+            "intensity": first_spectrum_intensities.astype(np.float32),
         }
     )
 
@@ -795,8 +782,23 @@ def _link_plots(
     """
     line_source = plot_data["line_source"]
     clicked_spectra_source = plot_data["clicked_spectra_source"]
-    spectra_intensities = plot_data["spectra_intensities"]
     ppm_values = plot_data["heatmap x_values"]
+    # The individual patterns and their x-axis, stored once (as binary arrays) and
+    # shared by every callback, rather than copied into each as JSON
+    patterns = ColumnDataSource(
+        data={
+            "intensity": [
+                np.asarray(row, dtype=np.float32) for row in plot_data["spectra_intensities"]
+            ]
+        }
+    )
+    line_x = ColumnDataSource(
+        data={
+            "x": np.asarray(
+                plot_data.get("line x_values", plot_data["heatmap x_values"]), dtype=np.float32
+            )
+        }
+    )
     intensity_matrix = plot_data["intensity_matrix"]
     heatmap_source = plot_data.get("heatmap_source")
 
@@ -809,8 +811,8 @@ def _link_plots(
         hover.callback = CustomJS(
             args=dict(
                 line_source=line_source,
-                spectra_intensities=spectra_intensities,
-                ppm_values=ppm_values.tolist(),
+                patterns=patterns,
+                line_x=line_x,
                 heatmap_source=heatmap_source,
                 index_df_source=index_df_source,
             ),
@@ -841,7 +843,7 @@ def _link_plots(
                     }
 
                     const data = line_source.data;
-                    data['intensity'] = spectra_intensities[dfIndex];
+                    data['intensity'] = patterns.data.intensity[dfIndex];
                     line_source.change.emit();
                 """,
         )
@@ -864,8 +866,8 @@ def _link_plots(
             args=dict(
                 heatmap_source=heatmap_source,
                 clicked_spectra_source=clicked_spectra_source,
-                spectra_intensities=spectra_intensities,
-                ppm_values=ppm_values.tolist(),
+                patterns=patterns,
+                line_x=line_x,
                 colors=COLORS,
                 label_template=plotting_label_dict["label_source"]["label_template"],
                 label_fields=plotting_label_dict["label_source"]["label_field_map"],
@@ -909,8 +911,8 @@ def _link_plots(
                     const new_labels = [...clicked_spectra_source.data.label];
                     const new_colors = [...clicked_spectra_source.data.color];
 
-                    new_xs.push(ppm_values);
-                    new_ys.push(spectra_intensities[exp_index]);
+                    new_xs.push(line_x.data.x);
+                    new_ys.push(patterns.data.intensity[exp_index]);
                     new_labels.push(label);
                     new_colors.push(colors[color_index]);
 
@@ -1023,9 +1025,9 @@ def _link_plots(
         echem_hover.callback = CustomJS(
             args=dict(
                 line_source=line_source,
-                spectra_intensities=spectra_intensities,
+                patterns=patterns,
                 echem_source=echem_source,
-                ppm_values=ppm_values.tolist(),
+                line_x=line_x,
             ),
             code="""
                 const geometry = cb_data['geometry'];
@@ -1042,9 +1044,9 @@ def _link_plots(
                     const exp_num = echem_source.data.exp_num[closestIndex];
                     const exp_index = exp_num - 1;
 
-                    if (exp_index !== undefined && exp_index < spectra_intensities.length) {
+                    if (exp_index !== undefined && exp_index < patterns.data.intensity.length) {
                         const data = line_source.data;
-                        data['intensity'] = spectra_intensities[exp_index];
+                        data['intensity'] = patterns.data.intensity[exp_index];
                         line_source.change.emit();
                     } else {
                         console.warn("Index out of range or undefined:", exp_index);
@@ -1069,8 +1071,8 @@ def _link_plots(
             args=dict(
                 echem_source=echem_source,
                 clicked_spectra_source=clicked_spectra_source,
-                spectra_intensities=spectra_intensities,
-                ppm_values=ppm_values.tolist(),
+                patterns=patterns,
+                line_x=line_x,
                 colors=COLORS,
                 label_template=plotting_label_dict["label_source"]["label_template"],
                 label_fields=plotting_label_dict["label_source"]["label_field_map"],
@@ -1127,8 +1129,8 @@ def _link_plots(
                     const new_labels = [...clicked_spectra_source.data.label];
                     const new_colors = [...clicked_spectra_source.data.color];
 
-                    new_xs.push(ppm_values);
-                    new_ys.push(spectra_intensities[exp_index]);
+                    new_xs.push(line_x.data.x);
+                    new_ys.push(patterns.data.intensity[exp_index]);
                     new_labels.push(label);
                     new_colors.push(colors[color_index]);
 
