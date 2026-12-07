@@ -1,7 +1,6 @@
 from pathlib import Path
 
 import pytest
-from datalab_api.utils import bokeh_from_json
 
 
 @pytest.fixture
@@ -21,7 +20,7 @@ def test_data_zip(tmp_path):
     test_data_zip_path.unlink(missing_ok=True)
 
 
-def test_block(test_data_zip, pytestconfig):
+def test_block(test_data_zip, show_plot):
     from datalab_app_plugin_insitu.apps.nmr.blocks import InsituBlock
 
     block = InsituBlock(item_id="test-nmr-insitu")
@@ -38,5 +37,4 @@ def test_block(test_data_zip, pytestconfig):
 
     assert block.data["bokeh_plot_data"] is not None
 
-    if pytestconfig.getoption("show_plots"):
-        bokeh_from_json(block.data["bokeh_plot_data"])
+    show_plot(block.data["bokeh_plot_data"])
