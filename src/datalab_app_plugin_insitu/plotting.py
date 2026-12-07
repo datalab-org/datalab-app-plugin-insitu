@@ -37,8 +37,16 @@ ACTIVE_SCROLL = "wheel_zoom"
 
 
 def _figure(**kwargs) -> figure:
-    """A figure with the shared tools and default active tools."""
-    return figure(tools=TOOLS, active_drag=ACTIVE_DRAG, active_scroll=ACTIVE_SCROLL, **kwargs)
+    """A figure with the shared tools and default active tools.
+
+    Each figure keeps its own toolbar (shown on hover): Bokeh 2.4's merged
+    gridplot toolbar ignores the figures' active tools.
+
+    """
+    fig = figure(tools=TOOLS, active_drag=ACTIVE_DRAG, active_scroll=ACTIVE_SCROLL, **kwargs)
+    fig.toolbar.autohide = True
+    fig.toolbar.logo = None
+    return fig
 
 
 def _pattern_values(index_df: pd.DataFrame, file_nums, column: str) -> Optional[np.ndarray]:
@@ -109,7 +117,7 @@ def create_linked_insitu_plots(
         _link_plots(heatmap_figure, signal_figure, echemplot_figure, plot_data, plotting_label_dict)
 
     grid = [[None, signal_figure], [echemplot_figure, heatmap_figure]]
-    gp = gridplot(grid, merge_tools=True)
+    gp = gridplot(grid, merge_tools=False)
 
     toggle = plot_data.get("_waterfall_toggle")
     if toggle:
