@@ -31,22 +31,17 @@ except ImportError:
 # which disappear against a white background.
 TIME_SERIES_PALETTE = Plasma256[:224]
 TOOLS = "pan,wheel_zoom,box_zoom,reset,save"
-# Dragging draws a zoom box and scrolling zooms; double-click resets (see below)
-ACTIVE_DRAG = "box_zoom"
-ACTIVE_SCROLL = "wheel_zoom"
 
 
 def _figure(**kwargs) -> figure:
-    """A figure with the shared tools and default active tools.
+    """A figure with the shared tools.
 
-    Each figure keeps its own toolbar (shown on hover): Bokeh 2.4's merged
-    gridplot toolbar ignores the figures' active tools.
+    The figures share one merged toolbar (see `create_linked_insitu_plots`), which in
+    Bokeh 2.4 activates pan for dragging and leaves wheel zoom off, whatever the
+    figures ask for.
 
     """
-    fig = figure(tools=TOOLS, active_drag=ACTIVE_DRAG, active_scroll=ACTIVE_SCROLL, **kwargs)
-    fig.toolbar.autohide = True
-    fig.toolbar.logo = None
-    return fig
+    return figure(tools=TOOLS, **kwargs)
 
 
 def _pattern_values(index_df: pd.DataFrame, file_nums, column: str) -> Optional[np.ndarray]:
@@ -117,7 +112,7 @@ def create_linked_insitu_plots(
         _link_plots(heatmap_figure, signal_figure, echemplot_figure, plot_data, plotting_label_dict)
 
     grid = [[None, signal_figure], [echemplot_figure, heatmap_figure]]
-    gp = gridplot(grid, merge_tools=False)
+    gp = gridplot(grid, merge_tools=True)
 
     toggle = plot_data.get("_waterfall_toggle")
     if toggle:
@@ -212,7 +207,15 @@ def prepare_xrd_plot_data(
     sample_granularity,
     index_df: pd.DataFrame,
     time_series_source="log",
+    waterfall_intensities=None,
+    waterfall_x_values=None,
 ) -> Dict[str, Any]:
+    """Collect the data for `create_linked_insitu_plots`.
+
+    `waterfall_intensities` and `waterfall_x_values` optionally give the waterfall
+    finer patterns than `spectra_intensities` (one row per pattern, same order).
+
+    """
     intensity_matrix = intensity_matrix.values
     first_spectrum_intensities = spectra_intensities.values[0, :]
 
@@ -266,6 +269,12 @@ def prepare_xrd_plot_data(
         "heatmap y_values": heatmap_y_values,  # times for echem, exp numbers for log
         "num_experiments": metadata["num_experiments"],
         "spectra_intensities": spectra_intensities.values.tolist(),
+        "waterfall_intensities": (
+            None if waterfall_intensities is None else np.asarray(waterfall_intensities)
+        ),
+        "waterfall x_values": (
+            None if waterfall_x_values is None else np.asarray(waterfall_x_values)
+        ),
         "intensity_matrix": intensity_matrix,
         "y_range": y_range,
         "heatmap_y_range": heatmap_y_range,
@@ -409,7 +418,16 @@ def _create_heatmap_figure(
 
     # Add waterfall overlay of actual pattern lines at their true y-positions
     heatmap_y_values = plot_data["heatmap y_values"]
-    spectra = plot_data["spectra_intensities"]  # list of lists: raw pattern data
+    # Finer patterns for the waterfall if given, else the line plot's
+    spectra = plot_data.get("waterfall_intensities")
+    waterfall_x = plot_data.get("waterfall x_values")
+    if (
+        spectra is None
+        or waterfall_x is None
+        or len(spectra) != len(plot_data["spectra_intensities"])
+    ):
+        spectra = plot_data["spectra_intensities"]
+        waterfall_x = heatmap_x_values
     sample_granularity = plot_data.get("sample_granularity", 1) or 1
     n_patterns = len(spectra)
     enable_waterfall = plot_data.get("enable_waterfall", True)
@@ -422,11 +440,8 @@ def _create_heatmap_figure(
         all_spectra = np.array(spectra)
         spec_max = np.max(all_spectra)
 
-        x_list = (
-            heatmap_x_values.tolist()
-            if hasattr(heatmap_x_values, "tolist")
-            else list(heatmap_x_values)
-        )
+        # float32 numpy arrays are sent to the browser as binary, not JSON lists
+        x_array = np.asarray(waterfall_x, dtype=np.float32)
 
         colour_mapper = plot_data.get("colour_mapper")
         colour_values = plot_data.get("colour_values")
@@ -449,11 +464,14 @@ def _create_heatmap_figure(
                 else heatmap_y_values[i]
             )
             y_line = y_base + normalized * scale
-            xs.append(x_list)
-            ys.append(y_line.tolist())
+            xs.append(x_array)
+            ys.append(y_line.astype(np.float32))
             if colour_mapper is not None:
                 values.append(float(colour_values[i]))
 
+        # The lines rise above their experiment's position, so in waterfall mode the
+        # y-range is extended to show the top of the highest one (e.g. the last)
+        waterfall_top = max((float(np.max(y)) for y in ys), default=heatmap_y_range["max_y"])
         waterfall_data = {"xs": xs, "ys": ys}
         line_color: Any = "black"
         if colour_mapper is not None:
@@ -491,8 +509,14 @@ def _create_heatmap_figure(
                     toggle=toggle,
                     heatmap_bar=heatmap_color_bar,
                     waterfall_bar=waterfall_color_bar,
+                    y_range=ranges["shared_y_range"],
+                    heatmap_end=ranges["shared_y_range"].end,
+                    waterfall_end=max(waterfall_top, ranges["shared_y_range"].end),
                 ),
                 code="""
+                    const end = toggle.active ? waterfall_end : heatmap_end;
+                    y_range.end = end;
+                    y_range.reset_end = end;
                     heatmap.visible = !toggle.active;
                     waterfall.visible = toggle.active;
                     heatmap_bar.visible = !toggle.active;
@@ -604,6 +628,8 @@ def _create_echem_figure(
     colour_mapper = plot_data.get("colour_mapper")
 
     echemplot_figure.xaxis.ticker.desired_num_ticks = 4
+    # Ticks stop at the last experiment, even when the waterfall extends the range
+    echemplot_figure.yaxis.bounds = (ranges["shared_y_range"].start, ranges["shared_y_range"].end)
 
     if echem_data and "Voltage" in echem_data and "time" in echem_data:
         times = np.array(echem_data["time"])
