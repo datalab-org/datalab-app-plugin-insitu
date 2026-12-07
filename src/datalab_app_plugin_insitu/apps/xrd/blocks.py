@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import List
 
 import bokeh.embed
+import numpy as np
 from pydatalab.bokeh_plots import DATALAB_BOKEH_THEME
 
 from datalab_app_plugin_insitu.apps.xrd.utils import process_local_xrd_data
@@ -75,6 +76,8 @@ class XRDInsituBlock(GenericInSituBlock):
         "metadata": None,
         "target_sample_number": 1000,
         "target_data_number": 1000,
+        # Points per pattern in the waterfall, which needs enough to resolve sharp peaks
+        "target_waterfall_data_number": 6000,
         "data_granularity": None,
         "sample_granularity": None,
     }
@@ -160,6 +163,27 @@ class XRDInsituBlock(GenericInSituBlock):
                 sample_granularity=1,
                 data_granularity=data_granularity,
                 method="max_pooling",
+            )
+
+            # The waterfall draws every pattern at a finer resolution than the heatmap,
+            # so peak shapes survive (e.g. i11 Mythen3: 18,789 points -> every 3rd bin)
+            waterfall_target = self.data.get(
+                "target_waterfall_data_number", self.defaults["target_waterfall_data_number"]
+            )
+            waterfall_granularity = min(
+                data_granularity, max(1, int(np.ceil(data_length / waterfall_target)))
+            )
+            data["waterfall_intensities"] = self.subsample_data(
+                data["2D_data"],
+                sample_granularity=1,
+                data_granularity=waterfall_granularity,
+                method="max_pooling",
+            )
+            data["waterfall_two_theta"] = self.subsample_data(
+                np.asarray(data["Two theta"]),
+                data_granularity=waterfall_granularity,
+                sample_granularity=1,
+                method="linear",
             )
 
             # X values for the heatmap and the line plot
@@ -262,6 +286,8 @@ class XRDInsituBlock(GenericInSituBlock):
             ),
             index_df=data["index_df"],
             time_series_source=self.data["time_series_source"],
+            waterfall_intensities=data.get("waterfall_intensities"),
+            waterfall_x_values=data.get("waterfall_two_theta"),
         )
 
         gp = create_linked_insitu_plots(
