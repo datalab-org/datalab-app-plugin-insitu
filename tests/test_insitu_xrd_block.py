@@ -1,12 +1,11 @@
 from pathlib import Path
 
 import pytest
-from datalab_api.utils import bokeh_from_json
 
 from datalab_app_plugin_insitu._version import __version__
 
 
-def test_block_temperature_mode(pytestconfig):
+def test_block_temperature_mode(show_plot):
     from datalab_app_plugin_insitu.apps.xrd.blocks import XRDInsituBlock
 
     test_data_zip = (
@@ -82,11 +81,10 @@ def test_block_temperature_mode(pytestconfig):
     assert block.data["data_granularity"] == 22
     assert block.data["sample_granularity"] == 1
 
-    if pytestconfig.getoption("show_plots"):
-        bokeh_from_json(block.data["bokeh_plot_data"])
+    show_plot(block.data["bokeh_plot_data"])
 
 
-def test_block_echem_mode(pytestconfig):
+def test_block_echem_mode(show_plot):
     from datalab_app_plugin_insitu.apps.xrd.blocks import XRDInsituBlock
 
     test_data_zip = (
@@ -144,5 +142,4 @@ def test_block_echem_mode(pytestconfig):
 
     assert block.data["bokeh_plot_data"] is not None
 
-    if pytestconfig.getoption("show_plots"):
-        bokeh_from_json(block.data["bokeh_plot_data"])
+    show_plot(block.data["bokeh_plot_data"])

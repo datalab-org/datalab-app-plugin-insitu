@@ -1,9 +1,7 @@
 from pathlib import Path
 
-from datalab_api.utils import bokeh_from_json
 
-
-def test_block(pytestconfig):
+def test_block(show_plot):
     from datalab_app_plugin_insitu.apps.uvvis.blocks import UVVisInsituBlock
 
     test_data_zip = (
@@ -18,5 +16,26 @@ def test_block(pytestconfig):
 
     assert block.data["bokeh_plot_data"] is not None
 
-    if pytestconfig.getoption("show_plots"):
-        bokeh_from_json(block.data["bokeh_plot_data"])
+    show_plot(block.data["bokeh_plot_data"])
+
+
+def test_block_missing_scan_time():
+    """The block should warn and return without a plot until a scan time is given,
+    while still listing the available folders in the zip."""
+    import pytest
+
+    from datalab_app_plugin_insitu.apps.uvvis.blocks import UVVisInsituBlock
+
+    test_data_zip = (
+        Path(__file__).parent.parent / "example_data" / "uvvis" / "Example_in_situ_uvvis.zip"
+    )
+    block = UVVisInsituBlock(item_id="test-uvvis-insitu-no-scan-time")
+    block.data["uvvis_folder_name"] = "Reduced sample scans"
+    block.data["echem_folder_name"] = "Echem"
+    block.data["uvvis_reference_folder_name"] = "Reference scan"
+
+    with pytest.warns(UserWarning, match="scan time"):
+        assert block.generate_insitu_uvvis_plot(file_path=test_data_zip) is None
+
+    assert "bokeh_plot_data" not in block.data
+    assert "Echem" in block.data["available_folders"]
