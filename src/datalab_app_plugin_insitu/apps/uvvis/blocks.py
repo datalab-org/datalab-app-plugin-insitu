@@ -202,6 +202,12 @@ class UVVisInsituBlock(GenericInSituBlock):
             if not self.data.get(folder):
                 return
 
+        if not self.data.get("scan_time", self.defaults["scan_time"]):
+            warnings.warn(
+                "Please provide the scan time (the time between scans in seconds, including any rest time) to plot the in situ UV-Vis data."
+            )
+            return None
+
         data = self.process_and_store_data(file_path)
 
         scan_time = self.data.get("scan_time", self.defaults["scan_time"])
