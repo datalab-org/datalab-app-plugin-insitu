@@ -179,7 +179,8 @@ def prepare_xrd_plot_data(
             "min_y": 1,
             "max_y": np.arange(1, len(spectra_intensities) + 1).max(),
         }
-        heatmap_y_values = spectra_intensities.index
+        # Experiment numbers, matching the heatmap's y-axis (the index holds scan numbers)
+        heatmap_y_values = np.arange(1, len(spectra_intensities) + 1)
 
     elif time_series_source == "echem":
         # Convert time from seconds to hours
@@ -215,7 +216,6 @@ def prepare_xrd_plot_data(
         "file_num_index": file_num_index,
         "index_df": index_df,
         "sample_granularity": sample_granularity,
-        "enable_waterfall": time_series_source != "log",
     }
 
 
