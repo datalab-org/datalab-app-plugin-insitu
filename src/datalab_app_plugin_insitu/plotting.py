@@ -465,7 +465,7 @@ def _create_heatmap_figure(
             y_line = y_base + normalized * scale
             xs.append(x_array)
             ys.append(y_line.astype(np.float32))
-            if colour_mapper is not None:
+            if colour_mapper is not None and colour_values is not None:
                 values.append(float(colour_values[i]))
 
         # The lines rise above their experiment's position, so in waterfall mode the
