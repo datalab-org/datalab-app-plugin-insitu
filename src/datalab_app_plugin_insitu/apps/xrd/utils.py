@@ -302,6 +302,8 @@ def process_xrd_data(
         pattern_msg = f"with pattern '{glob_str}'" if glob_str else ""
         raise FileNotFoundError(f"No XRD files found in {xrd_folder} {pattern_msg}".strip())
 
+    # Sorted, so the reference 2θ grid (the first file's) doesn't depend on directory order
+    file_list = sorted(file_list)
     first_file = XRDBlock.load_pattern(file_list[0])
     two_theta = first_file[0]["2θ (°)"].values
 
