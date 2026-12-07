@@ -26,10 +26,10 @@ except ImportError:
 
     COLORS = Dark2[8]
 
-# Colours for the time-series quantity (temperature or voltage), shared by the
-# waterfall lines and the time-series trace. Plasma without its palest yellows,
-# which disappear against a white background.
-TIME_SERIES_PALETTE = Plasma256[:224]
+# Shared colour scale for the time-series variable (temperature or voltage) across the
+# waterfall lines and the time-series trace. Plasma from dark purple to orange: its
+# yellows (the last quarter) are hard to see as thin lines on a white background.
+TIME_SERIES_PALETTE = Plasma256[:192]
 TOOLS = "pan,wheel_zoom,box_zoom,reset,save"
 
 
@@ -451,7 +451,10 @@ def _create_heatmap_figure(
         xs = []
         ys = []
         values = []
-        for i in range(0, n_patterns, sample_granularity):
+        # Bokeh draws the lines in order, so go from the last pattern to the first:
+        # each line then sits in front of the (higher) ones after it, as in a
+        # conventional waterfall
+        for i in reversed(range(0, n_patterns, sample_granularity)):
             row = np.array(spectra[i])
             if spec_max > 0:
                 normalized = row / spec_max
