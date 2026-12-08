@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import List
 
 import bokeh.embed
+import numpy as np
 from pydatalab.bokeh_plots import DATALAB_BOKEH_THEME
 
 from datalab_app_plugin_insitu.apps.xrd.utils import process_local_xrd_data
@@ -75,6 +76,12 @@ class XRDInsituBlock(GenericInSituBlock):
         "metadata": None,
         "target_sample_number": 1000,
         "target_data_number": 1000,
+        # Shared y-axis: "time" (h) or "exp_num" (experiment number). Temperature logs
+        # without scan times always use experiment number
+        "y_axis": "time",
+        # Points per individual pattern (line plot and waterfall): enough to resolve
+        # sharp peaks, where the heatmap only needs a coarser overview
+        "target_pattern_data_number": 6000,
         "data_granularity": None,
         "sample_granularity": None,
     }
@@ -160,6 +167,27 @@ class XRDInsituBlock(GenericInSituBlock):
                 sample_granularity=1,
                 data_granularity=data_granularity,
                 method="max_pooling",
+            )
+
+            # The individual patterns (line plot and waterfall) are kept finer than the
+            # heatmap, so peak shapes survive (e.g. i11 Mythen3: 18,789 points -> every 4th)
+            pattern_target = self.data.get(
+                "target_pattern_data_number", self.defaults["target_pattern_data_number"]
+            )
+            pattern_granularity = min(
+                data_granularity, max(1, int(np.ceil(data_length / pattern_target)))
+            )
+            data["pattern_intensities"] = self.subsample_data(
+                data["2D_data"],
+                sample_granularity=1,
+                data_granularity=pattern_granularity,
+                method="max_pooling",
+            )
+            data["pattern_two_theta"] = self.subsample_data(
+                np.asarray(data["Two theta"]),
+                data_granularity=pattern_granularity,
+                sample_granularity=1,
+                method="linear",
             )
 
             # X values for the heatmap and the line plot
@@ -262,13 +290,32 @@ class XRDInsituBlock(GenericInSituBlock):
             ),
             index_df=data["index_df"],
             time_series_source=self.data["time_series_source"],
+            line_intensities=data.get("pattern_intensities"),
+            line_x_values=data.get("pattern_two_theta"),
+            y_axis=self.data.get("y_axis", self.defaults["y_axis"]),
         )
+
+        labels = self.plotting_label_dict
+        if self.data["time_series_source"] == "echem" and plot_data["y_axis"] == "exp_num":
+            labels = {**labels, "time_series_y_axis_label": "Experiment number"}
+        if self.data["time_series_source"] == "log" and plot_data["y_axis"] == "time":
+            labels = {
+                **labels,
+                "time_series_y_axis_label": "Time (h)",
+                "label_source": {
+                    "label_template": "File # {file_num}, Exp. # {exp_num}, t = {hours} h, @ {temperature} °C",
+                    "label_field_map": {
+                        **labels["label_source"]["label_field_map"],
+                        "hours": "time",
+                    },
+                },
+            }
 
         gp = create_linked_insitu_plots(
             plot_data,
             time_series_time_range=plot_data["y_range"],
             heatmap_time_range=plot_data["heatmap_y_range"],
-            plotting_label_dict=self.plotting_label_dict,
+            plotting_label_dict=labels,
             link_plots=link_plots,
         )
         self.data["bokeh_plot_data"] = bokeh.embed.json_item(gp, theme=DATALAB_BOKEH_THEME)

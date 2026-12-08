@@ -16,6 +16,7 @@ from bokeh.models import (
     TapTool,
     Toggle,
 )
+from bokeh.palettes import Plasma256
 from bokeh.plotting import figure
 
 try:
@@ -24,6 +25,76 @@ except ImportError:
     from bokeh.palettes import Dark2
 
     COLORS = Dark2[8]
+
+# Shared colour scale for the time-series variable (temperature or voltage) across the
+# waterfall lines and the time-series trace. Plasma from dark purple to orange: its
+# yellows (the last quarter) are hard to see as thin lines on a white background.
+TIME_SERIES_PALETTE = Plasma256[:192]
+TOOLS = "pan,wheel_zoom,box_zoom,reset,save"
+
+
+def _figure(**kwargs) -> figure:
+    """A figure with the shared tools.
+
+    The figures share one merged toolbar (see `create_linked_insitu_plots`), which in
+    Bokeh 2.4 activates pan for dragging and leaves wheel zoom off, whatever the
+    figures ask for.
+
+    """
+    return figure(tools=TOOLS, **kwargs)
+
+
+def _heatmap_rows(y_values, n_rows: int, granularity: int = 1, max_gap_factor: float = 3.0):
+    """Centres and heights of the heatmap's rows (as drawn), from each pattern's y position.
+
+    The rows are placed at their patterns' actual positions (e.g. times), not
+    spread evenly. With `granularity` > 1, each row pools that many consecutive
+    patterns and sits at their mean position. A row extends halfway to each of its
+    neighbours, but no further than `max_gap_factor` / 2 typical spacings, so gaps
+    in the measurements (e.g. a pause) are left blank rather than stretched over.
+
+    """
+    y = np.asarray(y_values, dtype=float)
+    groups = [y[i : i + granularity] for i in range(0, len(y), max(1, granularity))][:n_rows]
+    centres = np.array([g.mean() for g in groups])
+    if len(centres) < 2:
+        return centres, np.ones_like(centres)
+    spacing = np.abs(np.diff(centres))
+    typical = float(np.median(spacing)) or 1.0
+    half = np.minimum(spacing, max_gap_factor * typical) / 2
+    # Positions increase with experiment number (time or experiment number)
+    below = np.concatenate([[half[0]], half])
+    above = np.concatenate([half, [half[-1]]])
+    # The returned centre is the middle of the row's extent, which is off the
+    # pattern's position when its neighbours are unevenly spaced
+    return centres + (above - below) / 2, below + above
+
+
+def _pattern_values(index_df: pd.DataFrame, file_nums, column: str) -> Optional[np.ndarray]:
+    """The `column` value for each pattern, in pattern order (matched on file number)."""
+    if index_df is None or column not in index_df or "file_num" not in index_df:
+        return None
+    lookup = index_df.drop_duplicates("file_num").set_index("file_num")[column]
+    return lookup.reindex(list(file_nums)).to_numpy(dtype=float)
+
+
+def _time_series_colour_mapper(plot_data: Dict[str, Any]) -> Optional[LinearColorMapper]:
+    """A colour mapper spanning the time-series quantity, if the plot data defines one."""
+    values = [
+        np.asarray(v, dtype=float)
+        for v in (plot_data.get("colour_values"), plot_data.get("colour_trace_values"))
+        if v is not None and len(v)
+    ]
+    if not values:
+        return None
+    all_values = np.concatenate(values)
+    all_values = all_values[np.isfinite(all_values)]
+    if not len(all_values):
+        return None
+    low, high = float(all_values.min()), float(all_values.max())
+    if low == high:
+        high = low + 1
+    return LinearColorMapper(palette=TIME_SERIES_PALETTE, low=low, high=high, nan_color="grey")
 
 
 def create_linked_insitu_plots(
@@ -34,6 +105,7 @@ def create_linked_insitu_plots(
     link_plots: bool = False,
 ):
     shared_ranges = _create_shared_ranges(plot_data, time_series_time_range, heatmap_time_range)
+    plot_data["colour_mapper"] = _time_series_colour_mapper(plot_data)
     heatmap_figure = _create_heatmap_figure(
         plot_data,
         shared_ranges,
@@ -145,6 +217,9 @@ def prepare_uvvis_plot_data(
         "time_series_data": echem_data,
         "file_num_index": file_num_index,
         "index_df": index_df,  # DataFrame with index and exp_num columns
+        "colour_values": np.asarray(voltage_interp, dtype=float),
+        "colour_trace_values": np.asarray(echem_data["Voltage"], dtype=float),
+        "colour_label": "Voltage (V)",
     }
 
 
@@ -158,28 +233,71 @@ def prepare_xrd_plot_data(
     sample_granularity,
     index_df: pd.DataFrame,
     time_series_source="log",
+    line_intensities=None,
+    line_x_values=None,
+    y_axis: str = "time",
 ) -> Dict[str, Any]:
+    """Collect the data for `create_linked_insitu_plots`.
+
+    `line_intensities` and `line_x_values` optionally give the individual patterns
+    (line plot and waterfall) a finer x-axis than the heatmap's; one row per pattern,
+    in the same order as `spectra_intensities`.
+
+    `y_axis` is "time" (hours) or "exp_num" (experiment number). Temperature logs
+    can only use time if `index_df` has a "time" column (hours); otherwise they fall
+    back to experiment numbers. Against experiment number, electrochemistry between
+    two patterns is drawn between their rows (time is interpolated piecewise), so
+    sparse diffraction (e.g. a burst every few months) isn't lost in long gaps.
+
+    """
+    if line_intensities is not None and line_x_values is not None:
+        line_intensities = pd.DataFrame(
+            np.asarray(line_intensities), index=spectra_intensities.index
+        )
+        spectra_intensities = line_intensities
+    else:
+        line_x_values = heatmap_x_values
     intensity_matrix = intensity_matrix.values
     first_spectrum_intensities = spectra_intensities.values[0, :]
 
     intensity_min = np.min(intensity_matrix)
     intensity_max = np.max(intensity_matrix)
     if time_series_source == "log":
-        time_series_data = {
-            "x": time_series_data["x"],
-            "y": np.arange(1, len(time_series_data["x"]) + 1),
-            # We aren't actually plotting by filenum for xrd data
-            "filenum": time_series_data["y"],
-        }
-
-        y_range = {"min_y": 1, "max_y": int(max(np.arange(1, len(time_series_data["x"]) + 1)))}
-
-        # For log mode, use experiment numbers on heatmap y-axis
+        exp_numbers = np.arange(1, len(time_series_data["x"]) + 1)
+        pattern_times = (
+            _pattern_values(index_df, spectra_intensities.index, "time")
+            if y_axis == "time"
+            else None
+        )
+        if pattern_times is not None and not np.isnan(pattern_times).any():
+            # Against time (h): the log's rows and the patterns are the same scans
+            log_times = _pattern_values(index_df, time_series_data["y"], "time")
+            time_series_data = {
+                "x": time_series_data["x"],
+                "y": log_times,
+                "exp_num": exp_numbers,
+                "filenum": time_series_data["y"],
+            }
+            y_range = {"min_y": float(np.min(log_times)), "max_y": float(np.max(log_times))}
+            heatmap_y_values = pattern_times
+        else:
+            time_series_data = {
+                "x": time_series_data["x"],
+                "y": exp_numbers,
+                "exp_num": exp_numbers,
+                # We aren't actually plotting by filenum for xrd data
+                "filenum": time_series_data["y"],
+            }
+            y_range = {"min_y": 1, "max_y": int(exp_numbers.max())}
+            # Experiment numbers, matching the heatmap's y-axis (the index holds scan numbers)
+            heatmap_y_values = np.arange(1, len(spectra_intensities) + 1)
         heatmap_y_range = {
-            "min_y": 1,
-            "max_y": np.arange(1, len(spectra_intensities) + 1).max(),
+            "min_y": float(np.min(heatmap_y_values)),
+            "max_y": float(np.max(heatmap_y_values)),
         }
-        heatmap_y_values = spectra_intensities.index
+        colour_values = _pattern_values(index_df, spectra_intensities.index, "Temperature")
+        colour_trace_values = np.asarray(time_series_data["x"], dtype=float)
+        colour_label = "Temperature (°C)"
 
     elif time_series_source == "echem":
         # Convert time from seconds to hours
@@ -191,20 +309,58 @@ def prepare_xrd_plot_data(
             "exp_num": time_series_data["exp_num"],
         }
 
-        y_range = {"min_y": time_h.min(), "max_y": time_h.max()}
+        pattern_times = _pattern_values(index_df, spectra_intensities.index, "Time")
+        if pattern_times is None or np.isnan(pattern_times).any():
+            pattern_times = index_df["Time"].values
+        pattern_times = np.asarray(pattern_times, dtype=float) / 3600.0
 
-        # For echem mode, use actual times from index_df for heatmap y-axis
+        if y_axis == "exp_num" and len(pattern_times) > 1:
+            exp_numbers = np.arange(1, len(pattern_times) + 1, dtype=float)
+            # Each echem point sits between the experiments measured either side of it;
+            # beyond the first and last pattern it is kept within half an experiment
+            positions = np.interp(time_h, pattern_times, exp_numbers)
+            before, after = time_h < pattern_times[0], time_h > pattern_times[-1]
+            first_span = pattern_times[1] - pattern_times[0] or 1.0
+            last_span = pattern_times[-1] - pattern_times[-2] or 1.0
+            positions[before] = 1 - np.minimum(
+                (pattern_times[0] - time_h[before]) / first_span, 0.5
+            )
+            positions[after] = len(pattern_times) + np.minimum(
+                (time_h[after] - pattern_times[-1]) / last_span, 0.5
+            )
+            time_series_data["y"] = positions
+            heatmap_y_values = exp_numbers
+            y_range = {"min_y": float(positions.min()), "max_y": float(positions.max())}
+        else:
+            heatmap_y_values = pattern_times
+            y_range = {"min_y": time_h.min(), "max_y": time_h.max()}
+
         heatmap_y_range = {
-            "min_y": index_df["Time"].min() / 3600.0,
-            "max_y": index_df["Time"].max() / 3600.0,
+            "min_y": float(np.min(heatmap_y_values)),
+            "max_y": float(np.max(heatmap_y_values)),
         }
-        heatmap_y_values = index_df["Time"].values / 3600.0
+        colour_values = _pattern_values(index_df, spectra_intensities.index, "voltage")
+        colour_trace_values = np.asarray(time_series_data["Voltage"], dtype=float)
+        colour_label = "Voltage (V)"
+
+    if time_series_source == "log":
+        y_axis = (
+            "time"
+            if "exp_num" in time_series_data
+            and not np.array_equal(time_series_data["y"], time_series_data["exp_num"])
+            else "exp_num"
+        )
+    else:
+        y_axis = "exp_num" if "y" in time_series_data else "time"
 
     return {
+        "y_axis": y_axis,  # what the shared y-axis shows: "time" (h) or "exp_num"
         "heatmap x_values": heatmap_x_values,  # ppm_values
         "heatmap y_values": heatmap_y_values,  # times for echem, exp numbers for log
         "num_experiments": metadata["num_experiments"],
-        "spectra_intensities": spectra_intensities.values.tolist(),
+        # The individual patterns, for the line plot and waterfall
+        "spectra_intensities": spectra_intensities.values,
+        "line x_values": np.asarray(line_x_values),
         "intensity_matrix": intensity_matrix,
         "y_range": y_range,
         "heatmap_y_range": heatmap_y_range,
@@ -215,7 +371,9 @@ def prepare_xrd_plot_data(
         "file_num_index": file_num_index,
         "index_df": index_df,
         "sample_granularity": sample_granularity,
-        "enable_waterfall": time_series_source != "log",
+        "colour_values": colour_values,
+        "colour_trace_values": colour_trace_values,
+        "colour_label": colour_label,
     }
 
 
@@ -274,32 +432,53 @@ def _create_heatmap_figure(
     intensity_min = plot_data["intensity_min"]
     intensity_max = plot_data["intensity_max"]
 
-    tools = "pan,wheel_zoom,box_zoom,reset,save"
-
-    heatmap_figure = figure(
+    heatmap_figure = _figure(
         x_axis_label=x_axis_label,
-        y_axis_label=time_series_y_axis_label,
         x_range=ranges["shared_x_range"],
         y_range=ranges["shared_y_range"],
         height=400,
-        tools=tools,
+        min_border_left=5,
     )
+    # The time-series plot to the left shares (and labels) this y-axis
+    heatmap_figure.yaxis.visible = False
 
     color_mapper = LinearColorMapper(palette="Viridis256", low=intensity_min, high=intensity_max)
+    # Looked up by _link_plots (the figure may hold other colour mappers too)
+    plot_data["heatmap_color_mapper"] = color_mapper
 
+    # One single-row image per (pooled) pattern, each at its own position and
+    # height, so the heatmap lines up with the waterfall and the time series even
+    # when the patterns aren't evenly spaced (e.g. against time)
+    time_points = len(intensity_matrix)
+    row_centres, row_heights = _heatmap_rows(
+        plot_data["heatmap y_values"],
+        time_points,
+        granularity=plot_data.get("sample_granularity", 1) or 1,
+    )
+    x_min = float(min(heatmap_x_values))
+    x_width = float(abs(max(heatmap_x_values) - min(heatmap_x_values)))
+    image_source = ColumnDataSource(
+        data={
+            "image": [np.asarray(row, dtype=np.float32).reshape(1, -1) for row in intensity_matrix],
+            "x": [x_min] * time_points,
+            "y": (row_centres - row_heights / 2).tolist(),
+            "dw": [x_width] * time_points,
+            "dh": row_heights.tolist(),
+        }
+    )
     heatmap_renderer = heatmap_figure.image(
-        image=[intensity_matrix],
-        x=min(heatmap_x_values),
-        y=heatmap_y_range["min_y"],
-        dw=abs(max(heatmap_x_values) - min(heatmap_x_values)),
-        dh=heatmap_y_range["max_y"] - heatmap_y_range["min_y"],
+        image="image",
+        x="x",
+        y="y",
+        dw="dw",
+        dh="dh",
+        source=image_source,
         color_mapper=color_mapper,
         level="image",
     )
 
-    time_points = len(intensity_matrix)
     if time_points > 0:
-        times = np.linspace(heatmap_y_range["min_y"], heatmap_y_range["max_y"], time_points)
+        times = row_centres
         # experiment_numbers = np.arange(1, time_points + 1)
         experiment_numbers = plot_data["file_num_index"].flatten().tolist()
         heatmap_index_df = (
@@ -309,8 +488,7 @@ def _create_heatmap_figure(
             "x": [(max(heatmap_x_values) + min(heatmap_x_values)) / 2] * time_points,
             "y": times,
             "width": [abs(max(heatmap_x_values) - min(heatmap_x_values))] * time_points,
-            "height": [(heatmap_y_range["max_y"] - heatmap_y_range["min_y"]) / time_points]
-            * time_points,
+            "height": row_heights,
             "file_num": experiment_numbers,
             "scan_number": plot_data["file_num_index"][:, 0],
         }
@@ -340,9 +518,13 @@ def _create_heatmap_figure(
 
         plot_data["heatmap_source"] = source
 
+    heatmap_color_bar = ColorBar(color_mapper=color_mapper, label_standoff=12)
+    heatmap_figure.add_layout(heatmap_color_bar, "right")
+
     # Add waterfall overlay of actual pattern lines at their true y-positions
     heatmap_y_values = plot_data["heatmap y_values"]
-    spectra = plot_data["spectra_intensities"]  # list of lists: raw pattern data
+    spectra = plot_data["spectra_intensities"]  # the individual patterns
+    waterfall_x = plot_data.get("line x_values", heatmap_x_values)
     sample_granularity = plot_data.get("sample_granularity", 1) or 1
     n_patterns = len(spectra)
     enable_waterfall = plot_data.get("enable_waterfall", True)
@@ -355,15 +537,21 @@ def _create_heatmap_figure(
         all_spectra = np.array(spectra)
         spec_max = np.max(all_spectra)
 
-        x_list = (
-            heatmap_x_values.tolist()
-            if hasattr(heatmap_x_values, "tolist")
-            else list(heatmap_x_values)
-        )
+        # float32 numpy arrays are sent to the browser as binary, not JSON lists
+        x_array = np.asarray(waterfall_x, dtype=np.float32)
+
+        colour_mapper = plot_data.get("colour_mapper")
+        colour_values = plot_data.get("colour_values")
+        if colour_values is None or len(colour_values) != n_patterns:
+            colour_mapper = None
 
         xs = []
         ys = []
-        for i in range(0, n_patterns, sample_granularity):
+        values = []
+        # Bokeh draws the lines in order, so go from the last pattern to the first:
+        # each line then sits in front of the (higher) ones after it, as in a
+        # conventional waterfall
+        for i in reversed(range(0, n_patterns, sample_granularity)):
             row = np.array(spectra[i])
             if spec_max > 0:
                 normalized = row / spec_max
@@ -376,20 +564,39 @@ def _create_heatmap_figure(
                 else heatmap_y_values[i]
             )
             y_line = y_base + normalized * scale
-            xs.append(x_list)
-            ys.append(y_line.tolist())
+            xs.append(x_array)
+            ys.append(y_line.astype(np.float32))
+            if colour_mapper is not None and colour_values is not None:
+                values.append(float(colour_values[i]))
 
-        waterfall_source = ColumnDataSource(data={"xs": xs, "ys": ys})
+        # The lines rise above their experiment's position, so in waterfall mode the
+        # y-range is extended to show the top of the highest one (e.g. the last)
+        waterfall_top = max((float(np.max(y)) for y in ys), default=heatmap_y_range["max_y"])
+        waterfall_data = {"xs": xs, "ys": ys}
+        line_color: Any = "black"
+        if colour_mapper is not None:
+            waterfall_data["value"] = values
+            line_color = {"field": "value", "transform": colour_mapper}
+        waterfall_source = ColumnDataSource(data=waterfall_data)
         waterfall_renderer = heatmap_figure.multi_line(
             xs="xs",
             ys="ys",
             source=waterfall_source,
-            line_color="black",
+            line_color=line_color,
             line_width=1,
-            line_alpha=0.6,
+            line_alpha=0.8,
             level="glyph",
             visible=False,
         )
+        waterfall_color_bar = None
+        if colour_mapper is not None:
+            waterfall_color_bar = ColorBar(
+                color_mapper=colour_mapper,
+                label_standoff=12,
+                title=plot_data.get("colour_label", ""),
+                visible=False,
+            )
+            heatmap_figure.add_layout(waterfall_color_bar, "right")
 
         # Toggle to switch between heatmap and waterfall views
         toggle = Toggle(label="Show waterfall", active=False, width=150)
@@ -400,10 +607,20 @@ def _create_heatmap_figure(
                     heatmap=heatmap_renderer,
                     waterfall=waterfall_renderer,
                     toggle=toggle,
+                    heatmap_bar=heatmap_color_bar,
+                    waterfall_bar=waterfall_color_bar,
+                    y_range=ranges["shared_y_range"],
+                    heatmap_end=ranges["shared_y_range"].end,
+                    waterfall_end=max(waterfall_top, ranges["shared_y_range"].end),
                 ),
                 code="""
+                    const end = toggle.active ? waterfall_end : heatmap_end;
+                    y_range.end = end;
+                    y_range.reset_end = end;
                     heatmap.visible = !toggle.active;
                     waterfall.visible = toggle.active;
+                    heatmap_bar.visible = !toggle.active;
+                    if (waterfall_bar) { waterfall_bar.visible = toggle.active; }
                     toggle.label = toggle.active ? "Show heatmap" : "Show waterfall";
                 """,
             ),
@@ -411,8 +628,6 @@ def _create_heatmap_figure(
         plot_data["_waterfall_toggle"] = toggle
 
     heatmap_figure.grid.grid_line_width = 0
-    color_bar = ColorBar(color_mapper=color_mapper, label_standoff=12)
-    heatmap_figure.add_layout(color_bar, "right")
 
     return heatmap_figure
 
@@ -430,24 +645,13 @@ def _create_top_line_figure(
     Returns:
         figure: Configured Bokeh line figure with data source
     """
-    heatmap_x_values = plot_data["heatmap x_values"]
-    first_spectrum_intensities = plot_data["first_spectrum_intensities"]
-
-    tools = "pan,wheel_zoom,box_zoom,reset,save"
-
-    heatmap_x_value_list = (
-        heatmap_x_values.tolist() if isinstance(heatmap_x_values, np.ndarray) else heatmap_x_values
-    )
-    intensity_list = (
-        first_spectrum_intensities.tolist()
-        if isinstance(first_spectrum_intensities, np.ndarray)
-        else first_spectrum_intensities
-    )
+    line_x_values = plot_data.get("line x_values", plot_data["heatmap x_values"])
+    first_spectrum_intensities = np.asarray(plot_data["spectra_intensities"][0])
 
     line_source = ColumnDataSource(
         data={
-            "x": heatmap_x_value_list,
-            "intensity": intensity_list,
+            "x": np.asarray(line_x_values, dtype=np.float32),
+            "intensity": first_spectrum_intensities.astype(np.float32),
         }
     )
 
@@ -455,12 +659,11 @@ def _create_top_line_figure(
         data={"x": [], "intensity": [], "label": [], "color": []}
     )
 
-    plot_figure = figure(
+    plot_figure = _figure(
         y_axis_label=line_y_axis_label,
         aspect_ratio=2,
         x_range=ranges["shared_x_range"],
         y_range=ranges["intensity_range"],
-        tools=tools,
     )
 
     plot_figure.line(
@@ -506,21 +709,23 @@ def _create_echem_figure(
     """
     echem_data = plot_data["time_series_data"]
 
-    tools = "pan,wheel_zoom,box_zoom,reset,save"
-
-    echemplot_figure = figure(
+    echemplot_figure = _figure(
         x_axis_label=time_series_x_axis_label,
         y_axis_label=time_series_y_axis_label,
         y_range=ranges["shared_y_range"],
         height=400,
         width=250,
-        tools=tools,
     )
+    colour_mapper = plot_data.get("colour_mapper")
 
     echemplot_figure.xaxis.ticker.desired_num_ticks = 4
+    # Ticks stop at the last experiment, even when the waterfall extends the range
+    echemplot_figure.yaxis.bounds = (ranges["shared_y_range"].start, ranges["shared_y_range"].end)
 
     if echem_data and "Voltage" in echem_data and "time" in echem_data:
         times = np.array(echem_data["time"])
+        # Against experiment number, "y" holds each point's position between patterns
+        positions = np.array(echem_data["y"]) if "y" in echem_data else times
         voltages = np.array(echem_data["Voltage"])
 
         time_range = plot_data["y_range"]
@@ -532,7 +737,7 @@ def _create_echem_figure(
         if "scan_number" in echem_data:
             echem_source = ColumnDataSource(
                 data={
-                    "y": times,
+                    "y": positions,
                     "x": voltages,
                     "exp_num": exp_numbers,
                     "time": times,
@@ -543,7 +748,7 @@ def _create_echem_figure(
             hover_tool = HoverTool(
                 tooltips=[
                     ("Exp. #", "@exp_num{0}"),
-                    ("Time (h)", "@y{0.00}"),
+                    ("Time (h)", "@time{0.00}"),
                     ("Voltage (V)", "@x{0.000}"),
                     ("Scan #", "@scan_number{0}"),
                 ],
@@ -572,7 +777,15 @@ def _create_echem_figure(
                 point_policy="snap_to_data",
             )
 
-        echemplot_figure.line(x="x", y="y", source=echem_source, color=COLORS[1])
+        trace = echemplot_figure.line(
+            x="x",
+            y="y",
+            source=echem_source,
+            color="lightgrey" if colour_mapper else COLORS[1],
+        )
+        if colour_mapper is not None:
+            _add_coloured_segments(echemplot_figure, voltages, positions, colour_mapper)
+        hover_tool.renderers = [trace]
         echemplot_figure.add_tools(hover_tool)
 
     elif echem_data and "x" in echem_data and "y" in echem_data:
@@ -580,11 +793,14 @@ def _create_echem_figure(
         times = np.array(echem_data["y"])
         voltages = np.array(echem_data["x"])
 
-        time_range = plot_data["y_range"]
-        time_span = time_range["max_y"] - time_range["min_y"]
-        exp_count = plot_data["num_experiments"]
-        exp_numbers = np.floor(((times - time_range["min_y"]) / time_span) * exp_count) + 1
-        exp_numbers = np.clip(exp_numbers, 1, exp_count)
+        if "exp_num" in echem_data:
+            exp_numbers = np.asarray(echem_data["exp_num"])
+        else:
+            time_range = plot_data["y_range"]
+            time_span = time_range["max_y"] - time_range["min_y"]
+            exp_count = plot_data["num_experiments"]
+            exp_numbers = np.floor(((times - time_range["min_y"]) / time_span) * exp_count) + 1
+            exp_numbers = np.clip(exp_numbers, 1, exp_count)
         echem_source = ColumnDataSource(
             data={
                 "y": times,
@@ -594,20 +810,26 @@ def _create_echem_figure(
             }
         )
 
-        echemplot_figure.line(
+        trace = echemplot_figure.line(
             x="Temperature",
-            y="exp_num",
+            y="y",
             source=echem_source,
+            color="lightgrey" if colour_mapper else COLORS[0],
         )
+        if colour_mapper is not None:
+            _add_coloured_segments(echemplot_figure, voltages, times, colour_mapper)
 
+        against_time = not np.array_equal(times, exp_numbers)
         hover_tool = HoverTool(
             tooltips=[
-                ("Exp. #", "@y{0}"),
+                ("Exp. #", "@exp_num{0}"),
+                *([("Time (h)", "@y{0.00}")] if against_time else []),
                 ("File #", "@file_num{0}"),
                 ("Temperature (°C)", "@Temperature{0.000}"),
             ],
             mode="hline",
             point_policy="snap_to_data",
+            renderers=[trace],
         )
         echemplot_figure.add_tools(hover_tool)
     else:
@@ -617,6 +839,37 @@ def _create_echem_figure(
 
     plot_data["echem_source"] = echem_source
     return echemplot_figure
+
+
+def _add_coloured_segments(
+    fig: figure, x, y, colour_mapper: LinearColorMapper, max_segments: int = 5000
+) -> None:
+    """Draw the trace (x, y) as segments coloured by their x value.
+
+    Bokeh lines are a single colour, so the colour is drawn as segments over the
+    plain line (which keeps the hover tool). Long traces (e.g. dense
+    electrochemistry) are thinned to `max_segments` for display.
+
+    """
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    if len(x) < 2:
+        return
+    step = max(1, (len(x) - 1) // max_segments)
+    idx = np.arange(0, len(x), step)
+    if idx[-1] != len(x) - 1:
+        idx = np.append(idx, len(x) - 1)
+    x0, x1, y0, y1 = x[idx[:-1]], x[idx[1:]], y[idx[:-1]], y[idx[1:]]
+    source = ColumnDataSource(data={"x0": x0, "x1": x1, "y0": y0, "y1": y1, "value": (x0 + x1) / 2})
+    fig.segment(
+        x0="x0",
+        y0="y0",
+        x1="x1",
+        y1="y1",
+        source=source,
+        line_width=2,
+        line_color={"field": "value", "transform": colour_mapper},
+    )
 
 
 def _link_plots(
@@ -637,8 +890,23 @@ def _link_plots(
     """
     line_source = plot_data["line_source"]
     clicked_spectra_source = plot_data["clicked_spectra_source"]
-    spectra_intensities = plot_data["spectra_intensities"]
     ppm_values = plot_data["heatmap x_values"]
+    # The individual patterns and their x-axis, stored once (as binary arrays) and
+    # shared by every callback, rather than copied into each as JSON
+    patterns = ColumnDataSource(
+        data={
+            "intensity": [
+                np.asarray(row, dtype=np.float32) for row in plot_data["spectra_intensities"]
+            ]
+        }
+    )
+    line_x = ColumnDataSource(
+        data={
+            "x": np.asarray(
+                plot_data.get("line x_values", plot_data["heatmap x_values"]), dtype=np.float32
+            )
+        }
+    )
     intensity_matrix = plot_data["intensity_matrix"]
     heatmap_source = plot_data.get("heatmap_source")
 
@@ -651,8 +919,8 @@ def _link_plots(
         hover.callback = CustomJS(
             args=dict(
                 line_source=line_source,
-                spectra_intensities=spectra_intensities,
-                ppm_values=ppm_values.tolist(),
+                patterns=patterns,
+                line_x=line_x,
                 heatmap_source=heatmap_source,
                 index_df_source=index_df_source,
             ),
@@ -683,7 +951,7 @@ def _link_plots(
                     }
 
                     const data = line_source.data;
-                    data['intensity'] = spectra_intensities[dfIndex];
+                    data['intensity'] = patterns.data.intensity[dfIndex];
                     line_source.change.emit();
                 """,
         )
@@ -706,8 +974,8 @@ def _link_plots(
             args=dict(
                 heatmap_source=heatmap_source,
                 clicked_spectra_source=clicked_spectra_source,
-                spectra_intensities=spectra_intensities,
-                ppm_values=ppm_values.tolist(),
+                patterns=patterns,
+                line_x=line_x,
                 colors=COLORS,
                 label_template=plotting_label_dict["label_source"]["label_template"],
                 label_fields=plotting_label_dict["label_source"]["label_field_map"],
@@ -725,7 +993,9 @@ def _link_plots(
                             const field = label_fields[key];
                             const val = heatmap_source.data[field][index];
                             // Optional formatting
-                            if (key === "time") {
+                            if (key === "hours") {
+                                values[key] = val.toFixed(2);
+                            } else if (key === "time") {
                                 values[key] = val.toFixed(0);
                             } else if (key === "voltage" || key === "temperature") {
                                 values[key] = val.toFixed(3);
@@ -751,8 +1021,8 @@ def _link_plots(
                     const new_labels = [...clicked_spectra_source.data.label];
                     const new_colors = [...clicked_spectra_source.data.color];
 
-                    new_xs.push(ppm_values);
-                    new_ys.push(spectra_intensities[exp_index]);
+                    new_xs.push(line_x.data.x);
+                    new_ys.push(patterns.data.intensity[exp_index]);
                     new_labels.push(label);
                     new_colors.push(colors[color_index]);
 
@@ -773,7 +1043,7 @@ def _link_plots(
         "start",
         CustomJS(
             args=dict(
-                color_mapper=heatmap_figure.select_one(LinearColorMapper),
+                color_mapper=plot_data["heatmap_color_mapper"],
                 intensity_matrix=intensity_matrix.tolist(),
                 ppm_array=ppm_values.tolist(),
                 global_min=np.min(intensity_matrix),
@@ -821,8 +1091,8 @@ def _link_plots(
     heatmap_figure.x_range.tags = [ppm_values.tolist(), intensity_matrix.tolist()]
 
     line_y_range = uvvisplot_figure.y_range
-    line_y_range.js_link("start", heatmap_figure.select_one(LinearColorMapper), "low")
-    line_y_range.js_link("end", heatmap_figure.select_one(LinearColorMapper), "high")
+    line_y_range.js_link("start", plot_data["heatmap_color_mapper"], "low")
+    line_y_range.js_link("end", plot_data["heatmap_color_mapper"], "high")
 
     tap_tool = TapTool()
 
@@ -865,9 +1135,9 @@ def _link_plots(
         echem_hover.callback = CustomJS(
             args=dict(
                 line_source=line_source,
-                spectra_intensities=spectra_intensities,
+                patterns=patterns,
                 echem_source=echem_source,
-                ppm_values=ppm_values.tolist(),
+                line_x=line_x,
             ),
             code="""
                 const geometry = cb_data['geometry'];
@@ -884,9 +1154,9 @@ def _link_plots(
                     const exp_num = echem_source.data.exp_num[closestIndex];
                     const exp_index = exp_num - 1;
 
-                    if (exp_index !== undefined && exp_index < spectra_intensities.length) {
+                    if (exp_index !== undefined && exp_index < patterns.data.intensity.length) {
                         const data = line_source.data;
-                        data['intensity'] = spectra_intensities[exp_index];
+                        data['intensity'] = patterns.data.intensity[exp_index];
                         line_source.change.emit();
                     } else {
                         console.warn("Index out of range or undefined:", exp_index);
@@ -911,8 +1181,8 @@ def _link_plots(
             args=dict(
                 echem_source=echem_source,
                 clicked_spectra_source=clicked_spectra_source,
-                spectra_intensities=spectra_intensities,
-                ppm_values=ppm_values.tolist(),
+                patterns=patterns,
+                line_x=line_x,
                 colors=COLORS,
                 label_template=plotting_label_dict["label_source"]["label_template"],
                 label_fields=plotting_label_dict["label_source"]["label_field_map"],
@@ -943,7 +1213,9 @@ def _link_plots(
                             const field = label_fields[key];
                             const val = echem_source.data[field][closestIndex];
                             // Optional formatting
-                            if (key === "time") {
+                            if (key === "hours") {
+                                values[key] = val.toFixed(2);
+                            } else if (key === "time") {
                                 values[key] = val.toFixed(0);
                             } else if (key === "voltage" || key === "temperature") {
                                 values[key] = val.toFixed(3);
@@ -969,8 +1241,8 @@ def _link_plots(
                     const new_labels = [...clicked_spectra_source.data.label];
                     const new_colors = [...clicked_spectra_source.data.color];
 
-                    new_xs.push(ppm_values);
-                    new_ys.push(spectra_intensities[exp_index]);
+                    new_xs.push(line_x.data.x);
+                    new_ys.push(patterns.data.intensity[exp_index]);
                     new_labels.push(label);
                     new_colors.push(colors[color_index]);
 
