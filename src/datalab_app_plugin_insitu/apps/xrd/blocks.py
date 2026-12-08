@@ -76,6 +76,9 @@ class XRDInsituBlock(GenericInSituBlock):
         "metadata": None,
         "target_sample_number": 1000,
         "target_data_number": 1000,
+        # Shared y-axis: "time" (h) or "exp_num" (experiment number). Temperature logs
+        # without scan times always use experiment number
+        "y_axis": "time",
         # Points per individual pattern (line plot and waterfall): enough to resolve
         # sharp peaks, where the heatmap only needs a coarser overview
         "target_pattern_data_number": 6000,
@@ -289,13 +292,30 @@ class XRDInsituBlock(GenericInSituBlock):
             time_series_source=self.data["time_series_source"],
             line_intensities=data.get("pattern_intensities"),
             line_x_values=data.get("pattern_two_theta"),
+            y_axis=self.data.get("y_axis", self.defaults["y_axis"]),
         )
+
+        labels = self.plotting_label_dict
+        if self.data["time_series_source"] == "echem" and plot_data["y_axis"] == "exp_num":
+            labels = {**labels, "time_series_y_axis_label": "Experiment number"}
+        if self.data["time_series_source"] == "log" and plot_data["y_axis"] == "time":
+            labels = {
+                **labels,
+                "time_series_y_axis_label": "Time (h)",
+                "label_source": {
+                    "label_template": "File # {file_num}, Exp. # {exp_num}, t = {hours} h, @ {temperature} °C",
+                    "label_field_map": {
+                        **labels["label_source"]["label_field_map"],
+                        "hours": "time",
+                    },
+                },
+            }
 
         gp = create_linked_insitu_plots(
             plot_data,
             time_series_time_range=plot_data["y_range"],
             heatmap_time_range=plot_data["heatmap_y_range"],
-            plotting_label_dict=self.plotting_label_dict,
+            plotting_label_dict=labels,
             link_plots=link_plots,
         )
         self.data["bokeh_plot_data"] = bokeh.embed.json_item(gp, theme=DATALAB_BOKEH_THEME)

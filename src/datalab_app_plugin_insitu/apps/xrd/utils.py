@@ -180,6 +180,10 @@ def process_local_xrd_data(
                     }
                 )
                 index_df.index.name = "index"
+                # Optional acquisition times give a time axis (hours from the first scan)
+                scan_times = _log_scan_times(log_data)
+                if scan_times is not None:
+                    index_df["time"] = scan_times
 
                 xrd_data["index_df"] = index_df
 
@@ -466,6 +470,34 @@ def extract_scan_numbers(filenames: List[str], pattern: Optional[str] = None) ->
     return scan_numbers
 
 
+def _log_scan_times(log_data: pd.DataFrame) -> Optional[np.ndarray]:
+    """Each scan's time in hours since the first scan started, if the log has times.
+
+    Uses the middle of each scan when both `start_time` and `end_time` are given,
+    otherwise whichever is present. Returns None if neither column exists or any
+    time can't be parsed.
+
+    """
+    columns = [c for c in ("start_time", "end_time") if c in log_data.columns]
+    if not columns:
+        return None
+    try:
+        times = {c: pd.to_datetime(log_data[c]) for c in columns}
+    except (ValueError, TypeError):
+        warnings.warn(f"Could not read the times in the log's {columns} column(s); ignoring them.")
+        return None
+    if any(times[c].isna().any() for c in columns):
+        warnings.warn(f"Some times in the log's {columns} column(s) are missing; ignoring them.")
+        return None
+    if len(columns) == 2:
+        mid = times["start_time"] + (times["end_time"] - times["start_time"]) / 2
+        origin = times["start_time"].min()
+    else:
+        mid = times[columns[0]]
+        origin = mid.min()
+    return ((mid - origin).dt.total_seconds() / 3600.0).to_numpy()
+
+
 def load_temperature_log_file(log_file: Path) -> pd.DataFrame:
     """
     Load temperature log file and return as a DataFrame. This currently assumes the Temperature is recorded in Celsius.
@@ -474,6 +506,8 @@ def load_temperature_log_file(log_file: Path) -> pd.DataFrame:
 
     Args:
         log_file (Path): Path to the temperature log file, must contain scan_number and Temp as column headers.
+            Optional `start_time` and/or `end_time` columns (date-times) give each scan's
+            acquisition time, so the data can be plotted against time.
 
     Returns:
         pd.DataFrame: DataFrame containing the temperature log data.
