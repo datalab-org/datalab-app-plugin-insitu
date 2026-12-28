@@ -14,6 +14,7 @@ from datalab_app_plugin_insitu.utils import (
     _find_folder_path,
     flexible_data_reader,
     should_skip_path,
+    validate_glob,
 )
 
 
@@ -56,6 +57,9 @@ def process_local_xrd_data(
             raise ValueError(
                 "Echem folder name must be specified when using echem as time series source."
             )
+
+    if glob_str:
+        validate_glob(glob_str)
 
     if isinstance(file_path, str):
         file_path = Path(file_path)
@@ -295,7 +299,13 @@ def process_xrd_data(
         # Select all files in the folder (excluding directories and system files)
         file_list = [f for f in xrd_folder.iterdir() if f.is_file() and not should_skip_path(f)]
     else:
-        file_list = [f for f in xrd_folder.glob(glob_str) if not should_skip_path(f)]
+        validate_glob(glob_str)
+        root = xrd_folder.resolve()
+        file_list = [
+            f
+            for f in xrd_folder.glob(glob_str)
+            if f.resolve().is_relative_to(root) and not should_skip_path(f)
+        ]
 
     # Process the first XRD pattern file
     if not file_list:
