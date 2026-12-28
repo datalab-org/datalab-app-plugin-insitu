@@ -4,19 +4,23 @@ from typing import Any, Dict, Optional
 import numpy as np
 import pandas as pd
 from bokeh.events import DoubleTap
-from bokeh.layouts import column, gridplot
+from bokeh.layouts import column, gridplot, row
 from bokeh.models import (
+    Button,
     ColorBar,
     ColumnDataSource,
     CrosshairTool,
     CustomJS,
+    Div,
     HoverTool,
     LinearColorMapper,
     Range1d,
+    Slider,
+    Span,
     TapTool,
     Toggle,
 )
-from bokeh.palettes import Plasma256
+from bokeh.palettes import Plasma256, Viridis256
 from bokeh.plotting import figure
 
 try:
@@ -137,12 +141,29 @@ def create_linked_insitu_plots(
     if link_plots:
         _link_plots(heatmap_figure, signal_figure, echemplot_figure, plot_data, plotting_label_dict)
 
+    animation_controls = _add_animation_mode(
+        plot_data,
+        signal_figure,
+        heatmap_figure,
+        echemplot_figure,
+        frame_axis_label=plotting_label_dict.get("time_series_y_axis_label", "Time (h)"),
+    )
+
     grid = [[None, signal_figure], [echemplot_figure, heatmap_figure]]
     gp = gridplot(grid, merge_tools=True)
 
-    toggle = plot_data.get("_waterfall_toggle")
-    if toggle:
-        return column(toggle, gp)
+    toggles = [
+        widget
+        for widget in (plot_data.get("_waterfall_toggle"), plot_data.get("_animation_toggle"))
+        if widget is not None
+    ]
+    header = []
+    if toggles:
+        header.append(row(*toggles))
+    if animation_controls is not None:
+        header.append(animation_controls)
+    if header:
+        return column(*header, gp)
 
     return gp
 
@@ -874,6 +895,234 @@ def _add_coloured_segments(
         line_width=2,
         line_color={"field": "value", "transform": colour_mapper},
     )
+
+
+def _frame_y_values(plot_data: Dict[str, Any], n_frames: int) -> np.ndarray:
+    """Return the position of each spectrum on the shared y-axis.
+
+    Falls back to evenly spacing the spectra over the heatmap range when the
+    caller has not provided explicit positions.
+    """
+    y_values = plot_data.get("pattern y_values", plot_data.get("heatmap y_values"))
+    if y_values is not None and len(y_values) == n_frames:
+        return np.asarray(y_values, dtype=float)
+    heatmap_y_range = plot_data["heatmap_y_range"]
+    return np.linspace(heatmap_y_range["min_y"], heatmap_y_range["max_y"], n_frames)
+
+
+def _frame_labels(
+    plot_data: Dict[str, Any], frame_y: np.ndarray, frame_axis_label: str
+) -> list[str]:
+    """Build a short human-readable description of each animation frame."""
+    n_frames = len(frame_y)
+    index_df = plot_data.get("index_df")
+    if index_df is not None and len(index_df) == n_frames:
+        index_df = index_df.reset_index(drop=True)
+    else:
+        index_df = None
+
+    labels = []
+    for i, y in enumerate(frame_y):
+        parts = [f"Pattern {i + 1} / {n_frames}"]
+        if index_df is not None and "exp_num" in index_df:
+            parts.append(f"Exp. # {index_df['exp_num'].iloc[i]}")
+        parts.append(f"{frame_axis_label}: {y:.3g}")
+        if index_df is not None:
+            if "Temperature" in index_df:
+                parts.append(f"{index_df['Temperature'].iloc[i]:.1f} °C")
+            if "voltage" in index_df:
+                parts.append(f"{index_df['voltage'].iloc[i]:.3f} V")
+        labels.append(" · ".join(parts))
+    return labels
+
+
+def _add_animation_mode(
+    plot_data: Dict[str, Any],
+    signal_figure: figure,
+    heatmap_figure: figure,
+    echemplot_figure: figure,
+    frame_axis_label: str = "Time (h)",
+):
+    """Add an "animate experiment" mode to the linked plots.
+
+    When the mode is enabled, every spectrum is drawn semi-transparently in the
+    top line plot (coloured by acquisition order), and the current spectrum is
+    drawn on top in bold. Play/pause, a frame slider and a speed control step
+    through the experiment, with a horizontal marker tracking the current
+    frame on the heatmap and time series plots.
+
+    The animation runs entirely in the browser, so it works in standalone
+    Bokeh output as well as inside *datalab*.
+
+    Returns:
+        The row of animation controls (hidden until the mode is enabled),
+        or `None` if there are too few spectra to animate. The mode toggle is
+        stored in `plot_data["_animation_toggle"]`.
+    """
+    spectra = plot_data["spectra_intensities"]
+    n_frames = len(spectra)
+    if n_frames < 2:
+        return None
+
+    # The individual patterns can be finer than the heatmap
+    x_values = np.asarray(
+        plot_data.get("line x_values", plot_data["heatmap x_values"]), dtype=np.float32
+    )
+    frame_y = _frame_y_values(plot_data, n_frames)
+    frame_labels = _frame_labels(plot_data, frame_y, frame_axis_label)
+
+    palette_idx = np.linspace(0, len(Viridis256) - 1, n_frames).astype(int)
+    overlay_source = ColumnDataSource(
+        data={
+            # The x-values are shared by every spectrum, so they are only sent
+            # once and expanded in the browser when the mode is first enabled
+            "xs": [[] for _ in range(n_frames)],
+            "ys": [np.asarray(s, dtype=np.float32) for s in spectra],
+            "color": [Viridis256[i] for i in palette_idx],
+        }
+    )
+    overlay_renderer = signal_figure.multi_line(
+        xs="xs",
+        ys="ys",
+        line_color="color",
+        line_alpha=0.15,
+        line_width=1,
+        source=overlay_source,
+        visible=False,
+    )
+
+    current_source = ColumnDataSource(
+        data={"x": x_values, "intensity": np.asarray(spectra[0], dtype=np.float32)}
+    )
+    current_renderer = signal_figure.line(
+        x="x",
+        y="intensity",
+        source=current_source,
+        line_color="black",
+        line_width=2,
+        visible=False,
+    )
+
+    spans = []
+    for fig in (heatmap_figure, echemplot_figure):
+        span = Span(
+            location=float(frame_y[0]),
+            dimension="width",
+            line_color="red",
+            line_width=2,
+            line_dash="dashed",
+            visible=False,
+        )
+        fig.add_layout(span)
+        spans.append(span)
+
+    frame_slider = Slider(
+        start=1, end=n_frames, value=1, step=1, title="Pattern", width=300, visible=False
+    )
+    speed_slider = Slider(
+        start=1, end=30, value=10, step=1, title="Speed (patterns/s)", width=180, visible=False
+    )
+    play_button = Button(label="▶ Play", width=90, visible=False)
+    frame_div = Div(text=frame_labels[0], visible=False, style={"white-space": "nowrap"})
+    mode_toggle = Toggle(label="Animate experiment", active=False, width=150)
+
+    update_frame = CustomJS(
+        args=dict(
+            slider=frame_slider,
+            overlay=overlay_source,
+            current=current_source,
+            spans=spans,
+            frame_y=frame_y.tolist(),
+            labels=frame_labels,
+            div=frame_div,
+        ),
+        code="""
+            const i = Math.round(slider.value) - 1;
+            current.data = {x: current.data.x, intensity: overlay.data.ys[i]};
+            for (const span of spans) {
+                span.location = frame_y[i];
+            }
+            div.text = labels[i];
+        """,
+    )
+    frame_slider.js_on_change("value", update_frame)
+
+    # Timer state lives on `window`, keyed by the button's model id so that
+    # several in situ blocks on one page animate independently.
+    stop_js = """
+        const store = (window._insituAnimation = window._insituAnimation || {});
+        const state = store[play.id];
+        if (state) {
+            clearTimeout(state.timer);
+            delete store[play.id];
+        }
+        play.label = "▶ Play";
+    """
+
+    play_button.js_on_click(
+        CustomJS(
+            args=dict(play=play_button, slider=frame_slider, speed=speed_slider),
+            code="""
+                const store = (window._insituAnimation = window._insituAnimation || {});
+                if (store[play.id]) {
+                    clearTimeout(store[play.id].timer);
+                    delete store[play.id];
+                    play.label = "▶ Play";
+                    return;
+                }
+                if (slider.value >= slider.end) {
+                    slider.value = slider.start;
+                }
+                const state = {timer: null};
+                store[play.id] = state;
+                play.label = "❚❚ Pause";
+                const tick = () => {
+                    if (store[play.id] !== state) return;
+                    if (slider.value >= slider.end) {
+                        delete store[play.id];
+                        play.label = "▶ Play";
+                        return;
+                    }
+                    slider.value = slider.value + 1;
+                    state.timer = setTimeout(tick, 1000 / speed.value);
+                };
+                state.timer = setTimeout(tick, 1000 / speed.value);
+            """,
+        )
+    )
+
+    mode_toggle.js_on_change(
+        "active",
+        CustomJS(
+            args=dict(
+                toggle=mode_toggle,
+                play=play_button,
+                overlay=overlay_source,
+                current=current_source,
+                renderers=[overlay_renderer, current_renderer],
+                spans=spans,
+                controls=[play_button, frame_slider, speed_slider, frame_div],
+            ),
+            code=f"""
+                const on = toggle.active;
+                if (on && overlay.data.xs.length && overlay.data.xs[0].length === 0) {{
+                    overlay.data = {{...overlay.data, xs: overlay.data.ys.map(() => current.data.x)}};
+                }}
+                for (const r of renderers) r.visible = on;
+                for (const s of spans) s.visible = on;
+                for (const c of controls) c.visible = on;
+                if (!on) {{
+                    {stop_js}
+                }}
+            """,
+        ),
+    )
+
+    plot_data["_animation_toggle"] = mode_toggle
+    plot_data["animation_overlay_source"] = overlay_source
+    plot_data["animation_current_source"] = current_source
+
+    return row(play_button, frame_slider, speed_slider, frame_div)
 
 
 def _link_plots(
