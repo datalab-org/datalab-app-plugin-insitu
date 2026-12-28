@@ -209,5 +209,5 @@ def test_line_plot_and_waterfall_use_finer_patterns():
     assert line["x"]["shape"] == [80]
     patterns = next(d for d in data if set(d) == {"intensity"})
     assert len(patterns["intensity"]) == 3 and patterns["intensity"][0]["shape"] == [80]
-    waterfall = next(d for d in data if "ys" in d)
+    waterfall = next(d for d in data if "ys" in d and "value" in d)
     assert waterfall["xs"][0]["shape"] == [80]
