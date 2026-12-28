@@ -807,6 +807,8 @@ def _create_echem_figure(
                 "exp_num": exp_numbers,
                 "file_num": echem_data["filenum"],
                 "Temperature": voltages,
+                # Used by the labels of clicked patterns when plotting against time
+                **({"time": times} if plot_data.get("y_axis") == "time" else {}),
             }
         )
 

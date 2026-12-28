@@ -162,6 +162,7 @@ def process_local_xrd_data(
                 )
 
             if time_series_source == "log":
+                scan_times = _log_scan_times(log_data)
                 # Add the log data to the xrd_data dictionary
                 log_data = log_data.rename(columns={"Temp": "x", "scan_number": "y"})
 
@@ -185,7 +186,6 @@ def process_local_xrd_data(
                 )
                 index_df.index.name = "index"
                 # Optional acquisition times give a time axis (hours from the first scan)
-                scan_times = _log_scan_times(log_data)
                 if scan_times is not None:
                     index_df["time"] = scan_times
 
@@ -484,15 +484,23 @@ def _log_scan_times(log_data: pd.DataFrame) -> Optional[np.ndarray]:
     """Each scan's time in hours since the first scan started, if the log has times.
 
     Uses the middle of each scan when both `start_time` and `end_time` are given,
-    otherwise whichever is present. Returns None if neither column exists or any
-    time can't be parsed.
+    otherwise whichever is present. Returns None if neither column exists, or (with a
+    warning) if the times can't be used: they must be date-times rather than plain
+    numbers, and must not go backwards with increasing scan number (e.g. clock times
+    without a date that pass midnight).
 
     """
     columns = [c for c in ("start_time", "end_time") if c in log_data.columns]
     if not columns:
         return None
+    if any(pd.api.types.is_numeric_dtype(log_data[c]) for c in columns):
+        warnings.warn(
+            f"The times in the log's {columns} column(s) are numbers rather than date-times; ignoring them."
+        )
+        return None
     try:
-        times = {c: pd.to_datetime(log_data[c]) for c in columns}
+        # Converted to UTC, as the offset can change during a run (e.g. daylight saving)
+        times = {c: pd.to_datetime(log_data[c], utc=True) for c in columns}
     except (ValueError, TypeError):
         warnings.warn(f"Could not read the times in the log's {columns} column(s); ignoring them.")
         return None
@@ -505,7 +513,14 @@ def _log_scan_times(log_data: pd.DataFrame) -> Optional[np.ndarray]:
     else:
         mid = times[columns[0]]
         origin = mid.min()
-    return ((mid - origin).dt.total_seconds() / 3600.0).to_numpy()
+    hours = ((mid - origin).dt.total_seconds() / 3600.0).to_numpy()
+    steps = np.diff(hours[np.argsort(log_data["scan_number"].to_numpy())])
+    if len(steps) and (steps.min() < 0 or steps.max() == 0):
+        warnings.warn(
+            f"The times in the log's {columns} column(s) do not increase with scan number; ignoring them."
+        )
+        return None
+    return hours
 
 
 def load_temperature_log_file(log_file: Path) -> pd.DataFrame:
