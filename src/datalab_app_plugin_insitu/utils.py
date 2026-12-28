@@ -19,6 +19,23 @@ def should_skip_path(path: Union[str, Path]) -> bool:
     return "__MACOSX" in path_str or Path(path_str).name.startswith(".")
 
 
+def validate_glob(pattern: str) -> None:
+    """
+    Check that a glob pattern can only match paths below the folder it is applied to.
+
+    Args:
+        pattern: The glob pattern to check
+
+    Raises:
+        ValueError: If the pattern is absolute or contains a parent directory (`..`) component
+    """
+    path = Path(pattern)
+    if path.is_absolute() or ".." in path.parts:
+        raise ValueError(
+            f"Invalid file pattern {pattern!r}: must be a relative pattern that does not contain '..'"
+        )
+
+
 def _find_folder_path(base_path: Path, target_folder_name: str | Path) -> Optional[Path]:
     """
     Find a folder path inside a zip regardless of whether the zip has an extra level of nesting.
@@ -29,8 +46,16 @@ def _find_folder_path(base_path: Path, target_folder_name: str | Path) -> Option
 
     Returns:
         Optional[Path]: Path to the found folder, or None if not found
+
+    Raises:
+        ValueError: If the folder name refers to a parent directory
     """
+    requested_name = target_folder_name
     target_folder_name = Path(target_folder_name).stem
+
+    # Check the stem rather than the input, as e.g., the stem of "...x" is also ".."
+    if target_folder_name == "..":
+        raise ValueError(f"Invalid folder name: {str(requested_name)!r}")
 
     direct_path = base_path / target_folder_name
     if direct_path.exists() and direct_path.is_dir():
