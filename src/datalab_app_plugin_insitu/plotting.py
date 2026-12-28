@@ -477,6 +477,8 @@ def _create_heatmap_figure(
         source=image_source,
         color_mapper=color_mapper,
         level="image",
+        # Avoids thin gaps between adjacent rows when they are rounded to whole pixels
+        dilate=True,
     )
 
     if time_points > 0:
