@@ -1,8 +1,11 @@
 # This file was edited with the assistance of an AI model and requires human review from the contributor.
 """Plotting against time or experiment number, with unevenly spaced patterns."""
 
+import zipfile
+
 import numpy as np
 import pandas as pd
+import pytest
 
 
 def test_heatmap_rows_follow_positions_and_leave_gaps():
@@ -123,3 +126,64 @@ def test_echem_against_experiment_number_interpolates_between_patterns():
     assert np.allclose(plot_data["time_series_data"]["y"], expected)
     # times themselves are kept, in hours, for the hover
     assert np.allclose(plot_data["time_series_data"]["time"], echem_s / 3600)
+
+
+@pytest.mark.parametrize(
+    "times,warning",
+    [
+        ([0, 3600, 7200], "numbers rather than date-times"),
+        ([1790000000.0, 1790003600.0, 1790007200.0], "numbers rather than date-times"),
+        (["2026-12-01 22:00", "2026-12-01 23:00", "2026-12-01 00:00"], "do not increase"),
+        (["2026-12-01", "2026-12-01", "2026-12-01"], "do not increase"),
+    ],
+)
+def test_unusable_log_times_are_ignored(times, warning):
+    from datalab_app_plugin_insitu.apps.xrd.utils import _log_scan_times
+
+    log = pd.DataFrame({"scan_number": [1, 2, 3], "Temp": [20.0, 30.0, 40.0], "start_time": times})
+    with pytest.warns(UserWarning, match=warning):
+        assert _log_scan_times(log) is None
+
+
+def test_log_scan_times_with_changing_utc_offset():
+    from datalab_app_plugin_insitu.apps.xrd.utils import _log_scan_times
+
+    times = ["2026-10-25 00:30:00+01:00", "2026-10-25 01:30:00+01:00", "2026-10-25 01:30:00+00:00"]
+    log = pd.DataFrame({"scan_number": [1, 2, 3], "start_time": times})
+    assert np.allclose(_log_scan_times(log), [0, 1, 2])
+    # The rows of the log don't need to be in scan order
+    assert np.allclose(_log_scan_times(log.iloc[::-1]), [2, 1, 0])
+
+
+@pytest.mark.parametrize("with_times", [True, False])
+def test_clicked_pattern_labels_have_their_data(tmp_path, with_times):
+    """Every field used in a clicked pattern's label must exist in the clicked plot's data."""
+    from datalab_app_plugin_insitu.apps.xrd.blocks import XRDInsituBlock
+
+    x = np.arange(10, 20, 0.1)
+    log = pd.DataFrame({"scan_number": [101, 102, 103], "Temp": [20.0, 30.0, 40.0]})
+    if with_times:
+        log["start_time"] = [f"2026-12-01 1{i}:00:00" for i in range(3)]
+    zip_path = tmp_path / "data.zip"
+    with zipfile.ZipFile(zip_path, "w") as z:
+        for scan in log["scan_number"]:
+            z.writestr(f"data/xrd/{scan}.xy", "\n".join(f"{v:.1f} {scan + v:.1f}" for v in x))
+        z.writestr("data/log/log.csv", log.to_csv(index=False))
+
+    block = XRDInsituBlock(item_id="test")
+    block.data.update(
+        time_series_source="log", xrd_folder_name="xrd", time_series_folder_name="log"
+    )
+    block.generate_insitu_xrd_plot(file_path=zip_path, link_plots=True)
+
+    refs = {r["id"]: r for r in block.data["bokeh_plot_data"]["doc"]["roots"]["references"]}
+    callbacks = [
+        r["attributes"]["args"]
+        for r in refs.values()
+        if r["type"] == "CustomJS" and "label_fields" in r["attributes"].get("args", {})
+    ]
+    assert len(callbacks) == 2
+    for args in callbacks:
+        assert ("hours" in args["label_fields"]) == with_times
+        source = refs[(args.get("echem_source") or args.get("heatmap_source"))["id"]]
+        assert set(args["label_fields"].values()) <= set(source["attributes"]["data"])

@@ -178,6 +178,8 @@ scan_number,Temp
 0003, 40.0
 ```
 
+The Temperature mode log can also have `start_time` and/or `end_time` columns containing date-times (as below), in which case the data is plotted against time rather than experiment number.
+
 And for the electrochemistry mode:
 
 ```csv
