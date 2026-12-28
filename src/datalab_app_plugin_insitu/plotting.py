@@ -206,6 +206,8 @@ def prepare_uvvis_plot_data(
     return {
         "heatmap x_values": wavelength,  # ppm_values
         "heatmap y_values": heatmap_y_values_h,
+        # Every pattern's position, where the heatmap may only show some of them
+        "pattern y_values": times / 3600.0,
         "num_experiments": metadata["num_experiments"],
         "spectra_intensities": spectra_intensities,
         "intensity_matrix": twoD_matrix,
@@ -522,7 +524,7 @@ def _create_heatmap_figure(
     heatmap_figure.add_layout(heatmap_color_bar, "right")
 
     # Add waterfall overlay of actual pattern lines at their true y-positions
-    heatmap_y_values = plot_data["heatmap y_values"]
+    heatmap_y_values = plot_data.get("pattern y_values", plot_data["heatmap y_values"])
     spectra = plot_data["spectra_intensities"]  # the individual patterns
     waterfall_x = plot_data.get("line x_values", heatmap_x_values)
     sample_granularity = plot_data.get("sample_granularity", 1) or 1
