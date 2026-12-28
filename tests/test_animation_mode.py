@@ -56,3 +56,36 @@ def test_animation_mode_skipped_for_single_spectrum():
     plot_data = _plot_data(n_frames=1, explicit_y=False)
     assert _add_animation_mode(plot_data, figure(), figure(), figure()) is None
     assert "_animation_toggle" not in plot_data
+
+
+def test_animation_uses_line_plot_resolution_and_time_axis():
+    """The patterns can be finer than the heatmap, and unevenly spaced in time."""
+    from datalab_app_plugin_insitu.plotting import prepare_xrd_plot_data
+
+    scans, times = [101, 102, 103], [0.0, 0.1, 5.0]
+    coarse_x, fine_x = np.linspace(5, 50, 20), np.linspace(5, 50, 80)
+    coarse = pd.DataFrame(np.ones((3, 20)), index=scans, columns=coarse_x)
+    temperatures = np.array([20.0, 40.0, 60.0])
+    plot_data = prepare_xrd_plot_data(
+        intensity_matrix=coarse,
+        spectra_intensities=coarse,
+        heatmap_x_values=coarse_x,
+        time_series_data={"x": temperatures, "y": np.array(scans)},
+        metadata={"num_experiments": 3},
+        file_num_index=np.array(scans).reshape(-1, 1),
+        sample_granularity=1,
+        index_df=pd.DataFrame(
+            {"file_num": scans, "exp_num": [1, 2, 3], "Temperature": temperatures, "time": times}
+        ),
+        time_series_source="log",
+        line_intensities=np.ones((3, 80)),
+        line_x_values=fine_x,
+    )
+    controls = _add_animation_mode(plot_data, figure(), figure(), figure())
+
+    current = plot_data["animation_current_source"].data
+    assert len(current["x"]) == len(current["intensity"]) == 80
+    assert all(len(ys) == 80 for ys in plot_data["animation_overlay_source"].data["ys"])
+    slider = next(c for c in controls.children if isinstance(c, Slider) and c.title == "Pattern")
+    (slider_cb,) = slider.js_property_callbacks["change:value"]
+    np.testing.assert_allclose(slider_cb.args["frame_y"], times)
