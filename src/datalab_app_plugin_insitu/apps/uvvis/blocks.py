@@ -224,8 +224,8 @@ class UVVisInsituBlock(GenericInSituBlock):
 
         gp = create_linked_insitu_plots(
             plot_data,
-            data["Time_series_data"]["metadata"],
-            data["metadata"]["time_range"],
+            time_series_time_range=plot_data["y_range"],
+            heatmap_time_range=plot_data["heatmap_y_range"],
             plotting_label_dict=self.plotting_label_dict,
             link_plots=link_plots,
         )

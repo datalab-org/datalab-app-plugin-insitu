@@ -156,7 +156,7 @@ def prepare_uvvis_plot_data(
     file_num_index,
     index_df: pd.DataFrame,
     scan_time: float,
-) -> Optional[Dict[str, Any]]:
+) -> Dict[str, Any]:
     """
     Need heatmap data in two forms:
     1. Two-dimensional array for numpy.
@@ -211,8 +211,8 @@ def prepare_uvvis_plot_data(
         "num_experiments": metadata["num_experiments"],
         "spectra_intensities": spectra_intensities,
         "intensity_matrix": twoD_matrix,
-        "y_range": time_range_h,
-        "heatmap_y_range": time_range_h,  # For UVVis, heatmap uses same range as data
+        "y_range": {"min_y": float(time_h.min()), "max_y": float(time_h.max())},
+        "heatmap_y_range": time_range_h,
         "first_spectrum_intensities": first_spectrum_intensities,
         "intensity_min": intensity_min,
         "intensity_max": intensity_max,
@@ -477,6 +477,8 @@ def _create_heatmap_figure(
         source=image_source,
         color_mapper=color_mapper,
         level="image",
+        # Avoids thin gaps between adjacent rows when they are rounded to whole pixels
+        dilate=True,
     )
 
     if time_points > 0:

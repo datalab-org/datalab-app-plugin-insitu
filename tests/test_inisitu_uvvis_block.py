@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 
 def test_block(show_plot):
     from datalab_app_plugin_insitu.apps.uvvis.blocks import UVVisInsituBlock
@@ -16,14 +18,18 @@ def test_block(show_plot):
 
     assert block.data["bokeh_plot_data"] is not None
 
+    # The shared y-axis must be in hours, like the data plotted against it
+    refs = block.data["bokeh_plot_data"]["doc"]["roots"]["references"]
+    ranges = [r["attributes"] for r in refs if r["type"] == "Range1d"]
+    assert any(r.get("end") == pytest.approx(11810 / 3600) for r in ranges)
+    assert all(r.get("end", 0) < 2000 for r in ranges)
+
     show_plot(block.data["bokeh_plot_data"])
 
 
 def test_block_missing_scan_time():
     """The block should warn and return without a plot until a scan time is given,
     while still listing the available folders in the zip."""
-    import pytest
-
     from datalab_app_plugin_insitu.apps.uvvis.blocks import UVVisInsituBlock
 
     test_data_zip = (
