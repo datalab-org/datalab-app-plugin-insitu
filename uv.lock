@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = "==3.11.*"
 
 [[package]]
@@ -363,15 +363,15 @@ wheels = [
 
 [[package]]
 name = "datalab-api"
-version = "0.6.1"
+version = "0.7.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx2" },
     { name = "rich" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/6b/ec/f66e94500d9987353c05e39b70eeb4d3eedaba8da2239c164a9fa786f394/datalab_api-0.6.1.tar.gz", hash = "sha256:e6064f52a52d4062824e059b16e4aa0fb8ddae6594ab1c456d8002d6a3ea46e8", size = 25515, upload-time = "2026-09-15T12:27:56.216Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/61/2d/25c066f0dded0761a3536ff6b991c2d1de112b9ea6a8a48c34ef6ca072e2/datalab_api-0.7.1.tar.gz", hash = "sha256:c3633d6ab094f6ece3e49ad5efab5a045836a817e8cd55ad15d576eb0aa0613d", size = 25877, upload-time = "2026-12-04T15:03:26.618Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/2f/5a/2e03450447d5aa9d74a6a9d2c203c591489ff28d46b838e8fa4bccb7aa87/datalab_api-0.6.1-py3-none-any.whl", hash = "sha256:35bf9a8ac5a6df386951d6e3201bf5c3967e5cbbd7a0a461ae01675fe975ce9b", size = 20706, upload-time = "2026-09-15T12:27:54.92Z" },
+    { url = "https://files.pythonhosted.org/packages/6d/7f/4c9b9df9b1c0c97f021ca1c99b25d48310afc720d83cc1439703afb7b04e/datalab_api-0.7.1-py3-none-any.whl", hash = "sha256:336158d39271b223a947ecdd06bb908e8f9208d2cd59e9bf8b33389922abfcdf", size = 20910, upload-time = "2026-12-04T15:03:25.402Z" },
 ]
 
 [[package]]
