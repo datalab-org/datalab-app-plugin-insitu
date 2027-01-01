@@ -80,13 +80,13 @@ dummy-variable-rgx = "^(_+|(_+[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
 
 [dependency-groups]
 dev = [
-    "pytest ~= 8.2",
-    "pytest-cov ~= 5.0",
+    "pytest>=8.2,<10.0",
+    "pytest-cov>=5,<8",
     "pre-commit ~= 4.0",
     "mkdocs ~= 1.6",
     "mkdocs-material ~= 9.5",
     "mkdocstrings[python] ~= 0.29",
-    "docstring-inheritance ~= 2.2",
+    "docstring-inheritance>=2.2,<4.0",
     "griffe-inherited-docstrings ~= 1.1",
     "mkdocs-awesome-pages-plugin ~= 2.9",
     "markdown-callouts ~= 0.4",
